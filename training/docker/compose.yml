@@ -1,0 +1,21 @@
+name: jetRacer
+services:
+  jetracer:
+    image: jetracer:1
+    build: .
+    tty: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # needed on Linux so the container can reach the sim on the host
+    ports:
+     - 127.0.0.1:22:22       # localhost only: ssh password is "racer"
+     - 127.0.0.1:8887:8887
+     - 127.0.0.1:6006:6006   # tensorboard
+    volumes:
+      - ..:/home/racer/project        # the training/ folder
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

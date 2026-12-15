@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+# training output
+training/models/
+training/media/
+training/debug_images/
+training/sim_obs/
+training/*.png
+*_buffer.pkl
+tb_logs/
+# car output
+car/drive_debug/
+car/check_*.png
+car/check_*.jpg
+car/data/
