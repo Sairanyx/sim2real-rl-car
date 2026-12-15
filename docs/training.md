@@ -4,6 +4,14 @@ We trained a Soft Actor-Critic (SAC) agent in a Unity DonkeyCar simulator provid
 
 The code is in [`training/`](../training), mainly [`train_sac.py`](../training/train_sac.py).
 
+## Many, many models
+
+The winning model was far from the first. We trained many, many models on the lab PC, changing the reward, the discount factor, the speed and the steering penalties each time. These are ten runs from the first lab assignment alone:
+
+![Ten early SAC runs in TensorBoard](../media/lab_pc_all_sac_runs.png)
+
+Most of them taught us what not to do. The rest of this page describes what we ended up with.
+
 ## What the agent sees
 
 The simulator renders 640×480. We shrank each frame to 160×120, removed the top 80 rows and converted the rest to grayscale. The agent drives from that 40×160 image alone.

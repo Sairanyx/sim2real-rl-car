@@ -19,7 +19,7 @@ The policy that won was trained only in simulation, for 180,000 steps. It had no
 
 ## What went wrong, and what fixed it
 
-Our earlier models drove well in the simulator, but on the real track they managed about one turn and then hit the wall. These were the main problems:
+We trained many, many models before one worked. The earlier ones drove well in the simulator, but on the real track even the best of them managed about one turn and then hit the wall. These were the main problems:
 
 | Problem | Fix |
 |---|---|
@@ -48,7 +48,7 @@ We compared checkpoints in the simulator, with 600 steps on each of two tracks a
 
 Distance and speed are in simulator units. This was one run per model on each track, so treat small differences as noise.
 
-This model came after many earlier attempts on the lab PC. The first lab assignment alone had ten SAC runs:
+This model came after many, many others, trained over several weeks on the lab PC and then on a laptop. The first lab assignment alone had ten SAC runs:
 
 ![TensorBoard with ten early SAC runs](media/lab_pc_all_sac_runs.png)
 
