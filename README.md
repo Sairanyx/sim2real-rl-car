@@ -54,21 +54,23 @@ This model came after many earlier attempts on the lab PC. The first lab assignm
 
 Those rewards cannot be compared with the curves above, because the reward function was different.
 
-## Use it
+## Read more
 
-- **[Training guide](docs/training.md):** set up Docker and the simulator, train, evaluate and export a model.
-- **[Car guide](docs/car.md):** copy a model to the car, calibrate it, match the camera and drive.
+- **[How we trained it](docs/training.md):** what the agent sees, the reward, the randomisation and the winning run
+- **[How we got it driving on the real car](docs/car.md):** the camera, the calibration and competition day
+
+This repo is a record of our project, not a ready-to-run package. Running it needs the course's Unity simulator, which is not included, and a JetRacer set up like ours.
+
+## What is in the repo
 
 ```
 training/   simulator training, evaluation and ONNX export
   docker/   GPU container for training
 car/        scripts that run on the JetRacer
 models/     exported ONNX models (the 180k model won)
-docs/       training and car guides
+docs/       how we trained it and how we got it driving
 media/      videos, photos and plots
 ```
-
-The Unity simulator build came from the course and is not included.
 
 ## Team and credits
 

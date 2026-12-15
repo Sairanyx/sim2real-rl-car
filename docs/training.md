@@ -1,91 +1,22 @@
-# Training guide
+# How we trained it
 
-This guide takes you from an empty machine to an ONNX model that can run on the car.
+We trained a Soft Actor-Critic (SAC) agent in a Unity DonkeyCar simulator provided by the course. Training ran in a Docker container on a laptop GPU, with the simulator running beside it. 100,000 steps took about 40 minutes.
 
-## You need
+The code is in [`training/`](../training), mainly [`train_sac.py`](../training/train_sac.py).
 
-- An NVIDIA GPU, Docker with Compose, and the NVIDIA Container Toolkit
-- The course's Unity DonkeyCar simulator build (not included in this repo). Its `generated_road` track has black dashes on a light floor. Other DonkeyCar builds may look different, and a model trained on them may not work on this track.
+## What the agent sees
 
-## 1. Start the simulator
+The simulator renders 640×480. We shrank each frame to 160×120, removed the top 80 rows and converted the rest to grayscale. The agent drives from that 40×160 image alone.
 
-Run the Unity simulator on the host, not in the container, and leave it at its menu. It listens on port 9091.
+The real car builds an image of the same shape from its own camera. Making those two images match turned out to be the most important part of the project ([the car story](car.md)).
 
-## 2. Start the container
+![What the policy sees on the real car and in the simulator](../media/how_the_car_sees.png)
 
-```bash
-cd training/docker
-docker compose up -d --build
-docker compose exec -u racer jetracer bash
-cd ~/project
-```
+## The reward
 
-`~/project` is the `training/` folder of this repo. Run every command below from there.
+Our early rewards taught the wrong things. With a large survival bonus, the car slowed from about 1.1 to 0.3 while its reward kept rising: staying alive paid better than driving. When we then punished speeding too hard, it slowed down again.
 
-**On Linux:**
-
-- If the container cannot reach the simulator, the firewall is the likely cause. With ufw, run `sudo ufw allow from 172.16.0.0/12 to any port 9091 proto tcp`.
-- The container user has UID 1000. The container also changes the owner of `training/` to that user each time it starts. If your UID is different, change it in the `Dockerfile` first.
-- The container uses port 22 on localhost. If an SSH server already runs on your machine, change that port in `compose.yml`.
-
-## 3. Train
-
-```bash
-python train_sac.py --timesteps 100000 --output run1
-```
-
-On our laptop, 100,000 steps took about 40 minutes. To continue from a checkpoint:
-
-```bash
-python train_sac.py --timesteps 100000 --output run1b \
-  --load models/sac_models/run1/checkpoints/sac_donkey_100000_steps.zip
-```
-
-Here `--timesteps` means additional steps. Continuing also needs the replay buffer saved next to the checkpoint, and only the newest buffer is kept because each one is about 640 MB. In practice you can continue only from the latest checkpoint.
-
-Every 10,000 steps the script saves a checkpoint in `models/sac_models/<run>/checkpoints/` and a plain ONNX file in `models/onnx_models/sac/`.
-
-## 4. Watch the training
-
-```bash
-tensorboard --logdir models/sac_models --bind_all    # http://localhost:6006
-python tb_summary.py run1                            # the same numbers as a table
-```
-
-Do not rely on reward alone. Check these together:
-
-| Curve | Good sign | Warning sign |
-|---|---|---|
-| `ep_len_mean` | Rises: the car survives longer | Flat after about 50k steps |
-| `avg_speed` | Rises, then holds | Falls while reward rises: the car is learning to crawl |
-| `ep_rew_mean` | Rises with the other two | Rises alone |
-
-Rewards from runs with different reward functions cannot be compared.
-
-## 5. Export and evaluate
-
-```bash
-python export_onnx.py --algo sac --symmetric --output run1_100000_sym \
-  --model models/sac_models/run1/checkpoints/sac_donkey_100000_steps.zip
-
-python eval_onnx.py models/onnx_models/sac/run1_100000_sym.onnx --steps 600
-```
-
-Stop training before you evaluate, because both use the simulator.
-
-`--symmetric` runs the policy on the image and on its mirror image and combines the two. This removes left/right bias. In our tests it also steered more smoothly, so use this version on the car.
-
-Evaluate several checkpoints, because the last one is not always the best. We trained to 200,000 steps and used the 180,000-step model.
-
-## How the training is set up
-
-### What the agent sees
-
-The simulator renders 640×480. The frame is shrunk to 160×120, the top 80 rows are removed and the rest is converted to grayscale, giving 40×160. The car builds an image of the same shape from its own camera ([car guide](car.md#4-match-the-camera)).
-
-**If you change the crop, change it on the car too and retrain.** To see what the agent sees, run `python capture_sim_obs.py` and look in `sim_obs/`.
-
-### Reward
+The final reward was:
 
 ```
 reward = centring × speed + 0.05
@@ -95,43 +26,38 @@ reward = centring × speed + 0.05
 
 - **Centring** is 1 on the dashed line and falls towards 0 as the car drifts away.
 - **Speed** rises to its maximum at the target speed of 1.5, stays there up to 1.95, then falls.
-- Leaving the track (more than 3.5 from the line) ends the episode with a reward of −1.
+- Leaving the track ended the episode with a reward of −1.
 
-Multiplying centring by speed means the agent earns little by going fast off the line or by standing still on it.
+Because centring and speed are multiplied, the agent earns little by going fast off the line or by standing still on it.
 
-### Randomisation
+After that we never trusted the reward curve alone. We watched episode length and average speed next to it.
 
-These apply only during training:
+## Preparing for the real world
 
-- Camera pitch, height, sideways position and field of view, per episode
-- Brightness, contrast, gamma, blur and glare per episode, with sensor noise on every frame
-- A mirrored world in half of the episodes
-- A switch between the `generated_road` and `warren` tracks every 25 episodes
+Real images are darker, blurrier and noisier than simulated ones, and they have glare. During training we varied:
 
-### Steering smoothing
+- camera pitch, height, sideways position and field of view
+- brightness, contrast, gamma, blur, glare and sensor noise
+- the direction of the turns, by mirroring the world in half of the episodes
+- the track, by switching between two tracks every 25 episodes
 
-`steering = 0.5 × new + 0.5 × previous`. The car must use the same value: `STEER_SMOOTHING` in `train_sac.py` has to match `smoothing` in `car/car_config.py`.
+We also smoothed the steering (`0.5 × new + 0.5 × previous`) in training, because the car does the same. The agent learned to drive with the smoothing instead of being surprised by it.
 
-### The winning model
+## The wrong road
 
-It was trained in two stages:
+We wanted more variety, so we let the simulator generate new random roads. The generated roads were asphalt with a yellow line, nothing like the black dashes in our lab. Two runs had mostly practised on the wrong track before we noticed. We turned the feature off and started again from zero.
 
-1. **0 to 100k steps:** steering penalties of 0.20 and 0.10, without mirroring
-2. **100k to 200k steps:** penalties reduced to 0.10 and 0.05, with mirroring added
+## The winning run
 
-`train_sac.py` contains the settings of the second stage, so a new run will not reproduce the first stage exactly.
+| Stage | Steps | What changed |
+|---|---|---|
+| 1 | 0 to 100k | Started from scratch on the correct tracks |
+| 2 | 100k to 200k | Added mirroring and halved the steering penalties, because sharp S-turns need fast steering |
 
-## Known problems
+![Training curves](../media/training_curves.png)
 
-- **Do not turn on road regeneration** (`regen_every`). In our simulator build it creates an asphalt road with a yellow line, which looks nothing like the real track.
-- `export_onnx.py` still lists a `bc` (behaviour cloning) option from the course. It expects a 50-row image and fails with the 40-row crop used here.
+We saved a model every 10,000 steps and tested them in the simulator. The last one was not the best: the 180,000-step model had no crashes in our test, so that is the one we took to the competition.
 
-## Other tools
+## Removing the left/right bias
 
-| Script | Use |
-|---|---|
-| `plot_curves.py` | Draws the training curves in the README |
-| `make_training_video.py` | Records checkpoints driving in the simulator |
-| `buffer_debug.py` | Shows images stored in a replay buffer, without the simulator |
-
-`plot_curves.py` and `make_training_video.py` have our run names written into them. Change those to your own.
+The trained policy still steered differently to the left and to the right. When exporting to ONNX, we made the model process each image twice, once as it is and once mirrored, and combine the two answers. That removed the bias and made the steering calmer.
