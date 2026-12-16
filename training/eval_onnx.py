@@ -1,11 +1,11 @@
-"""Drive exported ONNX models in the sim, deterministic, no augmentation, with the same
-steering smoothing as the real car (Real_car/car_config.py POLICY["smoothing"]).
-
-    python eval_onnx.py models/onnx_models/sac/run2b_150000_sym.onnx [more.onnx ...] --steps 600
-
-Per model and track prints: steps survived, crashes, mean |cte| (centering on the dashes),
-wobble = mean |change in steering| per step, mean speed.
 """
+Test ONNX models in the simulator, with the same steering smoothing as the car.
+
+    python eval_onnx.py models/onnx_models/sac/run1_sym.onnx [more.onnx ...] --steps 600
+
+For each model and track it prints the crashes, longest run, distance from the line (cte), wobble and speed.
+"""
+
 import argparse, time, uuid
 import cv2, numpy as np, gymnasium as gym, gym_donkeycar  # noqa: F401
 import onnxruntime as ort
@@ -19,15 +19,21 @@ p.add_argument("--max_cte", type=float, default=3.5)
 p.add_argument("--tracks", nargs="+", default=["donkey-generated-roads-v0", "donkey-warren-track-v0"])
 a = p.parse_args()
 
+# Same simulator settings as in training
+
 conf = {"exe_path": "manual", "port": 9091, "host": "host.docker.internal", "guid": str(uuid.uuid4()),
         "body_style": "f1", "body_rgb": (0, 128, 255), "car_name": "EVAL", "font_size": 10,
         "max_cte": 10.0, "frame_skip": 1, "throttle_min": 0.1, "throttle_max": 0.6,
         "cam_config": {"img_w": 640, "img_h": 480, "img_d": 3, "fov": 50,
                        "offset_x": 0.0, "offset_y": 0.2, "offset_z": 1.0, "rot_x": -5.0}}
 
+
 def obs_of(frame):
+    """Turn a simulator frame into the 40x160 image the model sees."""
     small = cv2.resize(frame, (160, 120), interpolation=cv2.INTER_AREA)
     return preprocess_frame(small)[..., 0]                       # 40x160 uint8, same as training
+
+# Drives every model on every track
 
 results = []
 for track in a.tracks:
@@ -46,6 +52,9 @@ for track in a.tracks:
             if term or trunc or abs(cte) > a.max_cte:
                 crashes += 1; best_run = max(best_run, run); run = 0; prev = 0.0
                 frame, _ = env.reset()
+
+        # Results for this model and track
+
         best_run = max(best_run, run)
         r = dict(model=model.split("/")[-1], track=track.split("-")[1], crashes=crashes, longest=best_run,
                  cte=np.mean(ctes), wobble=np.mean(dsteer), speed=np.mean(speeds))
@@ -53,6 +62,8 @@ for track in a.tracks:
         print(f"{r['model']:24s} {r['track']:9s} crashes={crashes:2d} longest={best_run:4d}  "
               f"|cte|={r['cte']:.2f}  wobble={r['wobble']:.3f}  speed={r['speed']:.2f}", flush=True)
     env.unwrapped.viewer.exit_scene(); time.sleep(1.0); env.close(); time.sleep(2.0)
+
+# Both tracks together
 
 print("\nsummary (both tracks):")
 for m in a.models:

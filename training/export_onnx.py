@@ -1,13 +1,10 @@
 """
-Export a trained BC / PPO / SAC model to ONNX for lightweight inference.
+Export a trained model to ONNX, so the car can run it without PyTorch.
 
-Usage:
-    python export_onnx.py --algo ppo --model models/ppo_models/run1.zip --output run1
-    python export_onnx.py --algo sac --model models/sac_models/run1.zip --output run1
-    python export_onnx.py --algo bc  --model models/bc_models/run1.pth  --output run1
+    python export_onnx.py --algo sac --model models/sac_models/run1.zip --output run1 --symmetric
 
-Output:
-    models/onnx_models/<algo>/<output>.onnx
+The file is saved in models/onnx_models/<algo>/. --symmetric removes the left/right bias.
+We only used SAC. BC does not work here, because it needs 50 image rows and we use 40.
 """
 
 import argparse
@@ -41,15 +38,12 @@ output_path = os.path.join(ONNX_DIR, args.output + ".onnx")
 # ============================================================
 # DETERMINISTIC ACTOR WRAPPERS
 #
-# Each wrapper takes the raw (uint8) preprocessed camera image and
-# returns a single deterministic action, with SB3's internal
-# normalization / squashing / rescaling baked into the graph, so the
-# exported ONNX model can be called with nothing but a raw image
-# tensor -- no extra pre/post-processing needed at inference time.
+# Each wrapper takes the raw gray image and returns steering and throttle.
+# All the scaling is inside the model, so the car does not need to do it.
 # ============================================================
 
 class SACDeterministicWrapper(nn.Module):
-    """Wraps an SB3 SAC policy's actor into a plain deterministic module."""
+    """Wraps the SAC model so it takes an image and returns steering and throttle."""
 
     def __init__(self, policy):
         super().__init__()
@@ -58,16 +52,21 @@ class SACDeterministicWrapper(nn.Module):
         self.high = torch.as_tensor(policy.action_space.high, dtype=torch.float32)
 
     def forward(self, obs_uint8):
+        """Return the action for one image, without randomness."""
         obs = obs_uint8.float()
+
         # SAC's actor returns tanh-squashed actions in [-1, 1] when deterministic=True
+
         action = self.actor(obs, deterministic=True)
+
         # Rescale from [-1, 1] to the environment's actual action bounds
+
         action = self.low + (0.5 * (action + 1.0) * (self.high - self.low))
         return action
 
 
 class PPODeterministicWrapper(nn.Module):
-    """Wraps an SB3 PPO (ActorCriticPolicy) into a plain deterministic module."""
+    """The same for a PPO model."""
 
     def __init__(self, policy):
         super().__init__()
@@ -76,20 +75,22 @@ class PPODeterministicWrapper(nn.Module):
         self.high = torch.as_tensor(policy.action_space.high, dtype=torch.float32)
 
     def forward(self, obs_uint8):
+        """Return the action for one image, without randomness."""
         obs = obs_uint8.float()
+
         # Deterministic action = mode of the policy's action distribution
+
         distribution = self.policy.get_distribution(obs)
         action = distribution.mode()
+
         # PPO doesn't squash internally -- clip to the environment's action bounds
+
         action = torch.clamp(action, self.low, self.high)
         return action
 
 
 class BCModel(nn.Module):
-    """
-    Must match the architecture in train_bc.py exactly -- this is a plain
-    state_dict checkpoint, so PyTorch needs the class definition to load it.
-    """
+    """The behavioural cloning network. It must match the network used in training."""
 
     def __init__(self):
         super().__init__()
@@ -119,21 +120,21 @@ class BCModel(nn.Module):
         )
 
     def forward(self, x):
+        """Run the network."""
         x = self.features(x)
         x = self.regressor(x)
         return x
 
 
 class BCWrapper(nn.Module):
-    """Wraps the BC model with the same normalization + clipping train_bc.py
-    applies at test time, so the exported graph reproduces test-mode behavior
-    exactly."""
+    """Wraps the BC model so it takes an image and returns steering and throttle."""
 
     def __init__(self, model):
         super().__init__()
         self.model = model
 
     def forward(self, obs_uint8):
+        """Scale the image, run the model and limit the output."""
         obs = obs_uint8.float() / 255.0
         action = self.model(obs)
         steering = torch.clamp(action[:, 0:1], -1.0, 1.0)
@@ -146,6 +147,7 @@ class BCWrapper(nn.Module):
 # ============================================================
 
 def load_ppo(model_path):
+    """Load a PPO model and its image shape."""
     model = PPO.load(model_path, device="cpu")
     obs_shape = model.policy.observation_space.shape  # (C, H, W)
     wrapper = PPODeterministicWrapper(model.policy)
@@ -153,6 +155,7 @@ def load_ppo(model_path):
 
 
 def load_sac(model_path):
+    """Load a SAC model and its image shape."""
     model = SAC.load(model_path, device="cpu")
     obs_shape = model.policy.observation_space.shape  # (C, H, W)
     wrapper = SACDeterministicWrapper(model.policy)
@@ -160,6 +163,7 @@ def load_sac(model_path):
 
 
 def load_bc(model_path):
+    """Load a BC model and its image shape."""
     from preprocessing import CROP_TOP
 
     model = BCModel()
@@ -168,7 +172,7 @@ def load_bc(model_path):
     model.eval()
 
     img_h, img_w = 120, 160
-    obs_shape = (1, img_h - CROP_TOP, img_w)  # (C, H, W) -- matches BCModel's dummy(1,1,50,160)
+    obs_shape = (1, img_h - CROP_TOP, img_w)  # (C, H, W). BCModel expects 50 rows
 
     wrapper = BCWrapper(model)
     return wrapper, obs_shape
@@ -194,18 +198,26 @@ elif args.algo == "sac":
 else:
     wrapper, obs_shape = load_bc(args.model)
 
+
 class SymmetricWrapper(nn.Module):
-    """steer(x) = (s(x) - s(mirror x)) / 2, throttle = (t(x) + t(mirror x)) / 2 -> exactly left/right symmetric."""
+    """
+    Runs the model on the image and on its mirror image, and combines the two.
+
+    This makes left and right turns exactly equal.
+    """
+
     def __init__(self, inner):
         super().__init__()
         self.inner = inner
 
     def forward(self, obs_uint8):
+        """Return the combined steering and throttle."""
         a = self.inner(obs_uint8)
         b = self.inner(torch.flip(obs_uint8, dims=[3]))     # (N, C, H, W): flip width
         steer = 0.5 * (a[:, 0:1] - b[:, 0:1])
         thr = 0.5 * (a[:, 1:2] + b[:, 1:2])
         return torch.cat([steer, thr], dim=1)
+
 
 if args.symmetric:
     wrapper = SymmetricWrapper(wrapper)
@@ -222,7 +234,7 @@ torch.onnx.export(
     input_names=["observation"],
     output_names=["action"],
     opset_version=17,
-    dynamic_axes=None,  # fixed batch size of 1 -- matches on-car inference use case
+    dynamic_axes=None,  # Fixed batch size of 1 -- matches on-car inference use case
     dynamo=False,
 )
 

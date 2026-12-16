@@ -1,3 +1,16 @@
+"""
+Train the SAC driving model in the simulator.
+
+Start the simulator first, then:
+    python train_sac.py --timesteps 100000 --output run1
+
+Continue from a checkpoint:
+    python train_sac.py --output run1b --load models/sac_models/run1/checkpoints/sac_donkey_100000_steps.zip
+
+Watch the training at http://localhost:6006 with:
+    tensorboard --logdir models/sac_models/ --bind_all
+"""
+
 import argparse
 import uuid
 import os
@@ -43,6 +56,7 @@ parser.add_argument("--output", type=str, default="sac_donkey", help="Path/name 
 args = parser.parse_args()
 
 # Making directories
+
 MODEL_DIR = "models/sac_models"
 output_path = os.path.join(MODEL_DIR, args.output)
 checkpoint_dir = os.path.join(output_path, "checkpoints")
@@ -52,23 +66,20 @@ os.makedirs(output_path, exist_ok=True)
 os.makedirs(checkpoint_dir, exist_ok=True)
 os.makedirs(tensorboard_dir, exist_ok=True)
 
-#tensorboard --logdir models/sac_models/ --bind_all
-#http://localhost:6006/
-
 # ============================================================
 # SAC HYPERPARAMETERS
 # ============================================================
 
-LEARNING_RATE = 3e-4           # default: 3e-4
-BUFFER_SIZE = 100000            # default: 1000000 Insanely large as a default, without any image compressing.
-LEARNING_STARTS = 1000          # default: 100
-BATCH_SIZE = 128                # default: 256
-TAU = 0.005                     # default: 0.005
-GAMMA = 0.99                    # default: 0.99
-TRAIN_FREQ = 1                  # default: 1
-GRADIENT_STEPS = 1              # default: 1
-ENT_COEF = "auto"               # default: "auto"
-CHECKPOINT_FREQ = 10000         # default: no default   (also exports an ONNX for the car)
+LEARNING_RATE = 3e-4            # Default: 3e-4
+BUFFER_SIZE = 100000            # Default: 1000000, too much memory for images
+LEARNING_STARTS = 1000          # Default: 100
+BATCH_SIZE = 128                # Default: 256
+TAU = 0.005                     # Default: 0.005
+GAMMA = 0.99                    # Default: 0.99
+TRAIN_FREQ = 1                  # Default: 1
+GRADIENT_STEPS = 1              # Default: 1
+ENT_COEF = "auto"               # Default: "auto"
+CHECKPOINT_FREQ = 10000         # No default. Also exports an ONNX for the car
 
 # ============================================================
 # DONKEY SIM CONFIGURATION
@@ -86,51 +97,52 @@ base_conf = {
     "font_size": 10,
     "max_cte": 10.0,
     "frame_skip": 1,
-    "throttle_min": 0.1,            # real car never goes below thr_min (0.17), so don't learn to stop
-    "throttle_max": 0.6,            # real PolicyPilot treats raw >= 0.4 as full throttle
+    "throttle_min": 0.1,            # Real car never goes below thr_min (0.17), so don't learn to stop
+    "throttle_max": 0.6,            # Real PolicyPilot treats raw >= 0.4 as full throttle
 
     "cam_config": {
         "img_w": 640,
         "img_h": 480,
         "img_d": 3,
         "fov": 50,
+
         # Camera position
+
         "offset_x": 0.0,
         "offset_y": 0.2,
         "offset_z": 1.0,
-        "rot_x": -5.0,                # was -6: look ~2 rows higher, closer to the real camera
+        "rot_x": -5.0,                # Looks a bit higher, closer to the real camera
     },
 }
 
-"""     1step_250.png
-        "fov": 50,
-        # Camera position
-        "offset_x": 0.0,
-        "offset_y": 0.0,
-        "offset_z": 1.0,
-        "rot_x": -8.0,"""
 
 # ============================================================
 # IMAGE PREPROCESSING WRAPPERS
 # ============================================================
 
 class SupersampleWrapper(gym.ObservationWrapper):
-    """Render the sim larger and shrink with area averaging, like the real camera pipeline."""
+    """Shrinks the large simulator image to 160x120, the same way the car camera does."""
+
     def __init__(self, env, out_w=160, out_h=120):
         super().__init__(env)
         self.out_w, self.out_h = out_w, out_h
         self.observation_space = gym.spaces.Box(0, 255, (out_h, out_w, 3), dtype=np.uint8)
 
     def observation(self, obs):
+        """Returns the smaller image."""
         if not getattr(self, "_printed", False):
             print("sim frame before resize:", obs.shape)
             self._printed = True
         return cv2.resize(obs, (self.out_w, self.out_h), interpolation=cv2.INTER_AREA)
 
+
 class PoseJitterWrapper(gym.ObservationWrapper):
-    """Training only: per-episode random camera pose change applied to the 160x120 frame.
-    pitch -> vertical shift, side shift -> horizontal shift,
-    height -> vertical scale about the horizon, FOV -> zoom."""
+    """
+    Moves the camera a little in every episode, because the real camera is never in exactly the same place.
+
+    It changes the pitch, side position, height and zoom. Training only.
+    """
+
     def __init__(self, env, fov=50.0, horizon_row=55, pitch_deg=1.0, shift_frac=0.02,
                  height_frac=0.05, fov_deg=3.0):
         super().__init__(env)
@@ -141,25 +153,30 @@ class PoseJitterWrapper(gym.ObservationWrapper):
         self.M = np.eye(3)[:2]
 
     def reset(self, **kwargs):
+        """Picks a new random camera position for this episode."""
         rng = np.random.default_rng()
         half = math.radians(self.fov / 2)
-        f = (self.h / 2) / math.tan(half)                                      # focal length in pixels
+        f = (self.h / 2) / math.tan(half)                                      # Focal length in pixels
         dy = f * math.tan(math.radians(rng.uniform(-self.pitch_deg, self.pitch_deg)))
         dx = rng.uniform(-self.shift_frac, self.shift_frac) * self.w
         sy = 1.0 + rng.uniform(-self.height_frac, self.height_frac)
         z = math.tan(half) / math.tan(math.radians((self.fov + rng.uniform(-self.fov_deg, self.fov_deg)) / 2))
         cx, cy, yh = self.w / 2, self.h / 2, self.horizon_row
-        H = np.array([[1, 0, 0], [0, sy, yh * (1 - sy)], [0, 0, 1]])           # height
-        Z = np.array([[z, 0, cx * (1 - z)], [0, z, cy * (1 - z)], [0, 0, 1]])  # zoom
-        T = np.array([[1, 0, dx], [0, 1, dy], [0, 0, 1]])                      # pitch + side shift
+        H = np.array([[1, 0, 0], [0, sy, yh * (1 - sy)], [0, 0, 1]])           # Height
+        Z = np.array([[z, 0, cx * (1 - z)], [0, z, cy * (1 - z)], [0, 0, 1]])  # Zoom
+        T = np.array([[1, 0, dx], [0, 1, dy], [0, 0, 1]])                      # Pitch + side shift
         self.M = (T @ Z @ H)[:2]
         return super().reset(**kwargs)
 
     def observation(self, obs):
+        """Applies the camera position to the image."""
         return cv2.warpAffine(obs, self.M, (self.w, self.h),
                               flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
+
 class CropGrayscaleWrapper(gym.ObservationWrapper):
+    """Crops the image and makes it gray."""
+
     def __init__(self, env):
         super().__init__(env)
         h, w, _ = env.observation_space.shape
@@ -169,11 +186,17 @@ class CropGrayscaleWrapper(gym.ObservationWrapper):
         )
 
     def observation(self, obs):
+        """Return the 40x160 image the model sees."""
         return preprocess_frame(obs)
 
+
 class AppearanceJitterWrapper(gym.ObservationWrapper):
-    """Training only, on the 1-channel observation: per-episode brightness, contrast and gamma,
-    sensor noise strength, soft glare spots and lens blur (real camera is softer and grainier)."""
+    """
+    Changes how the image looks, because the real camera is blurrier and noisier.
+
+    It changes the brightness, contrast, noise, glare and blur. Training only.
+    """
+
     def __init__(self, env, contrast=(0.75, 1.25), brightness=20, gamma=(0.8, 1.25),
                  noise_max=8.0, glare_max=2, glare_amp=(20, 60), blur_max=1.0):
         super().__init__(env)
@@ -186,20 +209,23 @@ class AppearanceJitterWrapper(gym.ObservationWrapper):
         self._new_episode()
 
     def _new_episode(self):
+        """Picks new random settings."""
         r = self.rng
         self.c = r.uniform(*self.contrast)
         self.b = r.uniform(-self.brightness, self.brightness)
         self.g = r.uniform(*self.gamma)
         self.sigma = r.uniform(0.0, self.noise_max)
-        self.blur = r.uniform(0.0, self.blur_max)          # gaussian sigma in pixels, per episode
+        self.blur = r.uniform(0.0, self.blur_max)          # Gaussian sigma in pixels, per episode
         self.glare = [(r.uniform(0, self.w), r.uniform(0, self.h), r.uniform(3, 10), r.uniform(*self.glare_amp))
                       for _ in range(int(r.integers(0, self.glare_max + 1)))]
 
     def reset(self, **kwargs):
+        """Picks new settings at the start of each episode."""
         self._new_episode()
         return super().reset(**kwargs)
 
     def observation(self, obs):
+        """Applies the settings to the image."""
         x = (obs[..., 0].astype(np.float32) / 255.0) ** self.g
         m = x.mean()
         x = ((x - m) * self.c + m) * 255.0 + self.b
@@ -215,9 +241,12 @@ class AppearanceJitterWrapper(gym.ObservationWrapper):
 # ============================================================
 
 class TrackSwitchWrapper(gym.Wrapper):
-    """Innermost wrapper. Every `regen_every` episodes on generated_road: new random road
-    (random seed, floor style and turn sharpness). Every `switch_every` episodes: switch to the
-    next scene. Leaving a scene drops the sim connection, so the env is closed and recreated."""
+    """
+    Switches between the tracks every switch_every episodes, so the model does not learn only one track.
+
+    Changing the track drops the simulator connection, so the environment is closed and made again.
+    """
+
     def __init__(self, env, env_names, make_fn, switch_every=25, regen_every=0):   # regen_road makes a yellow-line asphalt road -> off
         super().__init__(env)
         self.names, self.make_fn = list(env_names), make_fn
@@ -227,6 +256,7 @@ class TrackSwitchWrapper(gym.Wrapper):
         self.rng = np.random.default_rng()
 
     def reset(self, **kwargs):
+        """Counts the episode and change the track if it is time."""
         self.episodes += 1
         if self.switch_every and self.episodes % self.switch_every == 0:
             self._switch()
@@ -236,6 +266,7 @@ class TrackSwitchWrapper(gym.Wrapper):
         return self.env.reset(**kwargs)
 
     def _regen(self):
+        """Makes a new random road. Turned off, because it gives a road with a yellow line."""
         seed = int(self.rng.integers(0, 1_000_000))
         style = int(self.rng.integers(0, 4))
         turn = float(self.rng.uniform(0.7, 1.8))
@@ -246,6 +277,7 @@ class TrackSwitchWrapper(gym.Wrapper):
         print(f"[track] new road: seed={seed} style={style} turn_increment={turn:.2f}")
 
     def _switch(self):
+        """Closes the current track and open the next one."""
         try:
             self.env.unwrapped.viewer.exit_scene()
             time.sleep(1.0)
@@ -258,22 +290,27 @@ class TrackSwitchWrapper(gym.Wrapper):
         print(f"[track] switched to {self.names[self.idx]}")
 
 # ============================================================
-# STEERING SMOOTHING (same as Real_car/policy_pilot.py: steer = a*raw + (1-a)*prev)
-# Set the same value in Real_car/car_config.py POLICY["smoothing"].
+# STEERING SMOOTHING (same as car/policy_pilot.py: steer = a*raw + (1-a)*prev)
+# Set the same value in car/car_config.py POLICY["smoothing"].
 # ============================================================
 
 STEER_SMOOTHING = 0.5
 
+
 class SteeringSmoothingWrapper(gym.ActionWrapper):
+    """Smooths the steering the same way as the car does."""
+
     def __init__(self, env, alpha=STEER_SMOOTHING):
         super().__init__(env)
         self.alpha, self.prev = alpha, 0.0
 
     def reset(self, **kwargs):
+        """Forgets the previous steering value."""
         self.prev = 0.0
         return self.env.reset(**kwargs)
 
     def action(self, action):
+        """Mixes the new steering with the previous one."""
         action = np.array(action, dtype=np.float32).copy()
         action[0] = self.alpha * action[0] + (1.0 - self.alpha) * self.prev
         self.prev = float(action[0])
@@ -285,17 +322,21 @@ class SteeringSmoothingWrapper(gym.ActionWrapper):
 # ============================================================
 
 class MirrorWrapper(gym.Wrapper):
+    """Flips the world left to right in half of the episodes so the car learns both directions equally."""
+
     def __init__(self, env, p=0.5):
         super().__init__(env)
         self.p, self.flip = p, False
         self.rng = np.random.default_rng()
 
     def reset(self, **kwargs):
+        """Decides if this episode is mirrored."""
         self.flip = bool(self.rng.random() < self.p)
         obs, info = self.env.reset(**kwargs)
         return (obs[:, ::-1].copy() if self.flip else obs), info
 
     def step(self, action):
+        """Flips the steering and the image if the episode is mirrored."""
         if self.flip:
             action = np.array(action, dtype=np.float32).copy()
             action[0] = -action[0]
@@ -307,10 +348,14 @@ class MirrorWrapper(gym.Wrapper):
 # ============================================================
 
 class SimpleRewardWrapper(gym.Wrapper):
-    """reward = centering(on the dashed line) * speed + survival - steering jerk.
-    Speed only pays when centered, so it learns to keep speed AND stay on the line in turns."""
+    """
+    Reward = centred on the line * speed + small survival bonus - steering penalties.
+
+    Speed only pays when the car is on the line so it has to be fast and centred at the same time.
+    """
+
     def __init__(self, env, max_cte=3.5, center_sigma=0.8, target_speed=1.5,
-                 survival_bonus=0.05, steering_penalty=0.10, steer_mag_penalty=0.05):   # lighter: smoothing handles wobble, S-turns need fast flips
+                 survival_bonus=0.05, steering_penalty=0.10, steer_mag_penalty=0.05):   # Lighter: smoothing handles wobble, S-turns need fast flips
         super().__init__(env)
         self.max_cte, self.center_sigma = max_cte, center_sigma
         self.target_speed = target_speed
@@ -319,10 +364,12 @@ class SimpleRewardWrapper(gym.Wrapper):
         self.prev_steer = 0.0
 
     def reset(self, **kwargs):
+        """Forgets the previous steering value."""
         self.prev_steer = 0.0
         return self.env.reset(**kwargs)
 
     def step(self, action):
+        """Takes one step and calculates the reward. Leaving the track gives -1 and ends the episode."""
         obs, _, terminated, truncated, info = self.env.step(action)
         cte = info.get("cte", 0.0)
         speed = info.get("forward_vel", 0.0)
@@ -333,15 +380,15 @@ class SimpleRewardWrapper(gym.Wrapper):
         center = float(np.exp(-(cte / self.center_sigma) ** 2))
         if speed <= self.target_speed:
             speed_term = max(0.0, speed / self.target_speed)
-        elif speed <= 1.3 * self.target_speed:          # no penalty for a bit faster than target
+        elif speed <= 1.3 * self.target_speed:          # No penalty for a bit faster than target
             speed_term = 1.0
         else:
             speed_term = max(0.0, 1.0 - (speed - 1.3 * self.target_speed) / self.target_speed)
         reward = center * speed_term + self.survival_bonus
 
         steer = float(action[0])
-        reward -= self.steering_penalty * abs(steer - self.prev_steer)   # no zig-zag
-        reward -= self.steer_mag_penalty * steer * steer                 # no full lock unless needed
+        reward -= self.steering_penalty * abs(steer - self.prev_steer)   # No zig-zag
+        reward -= self.steer_mag_penalty * steer * steer                 # No full lock unless needed
         self.prev_steer = steer
         return obs, reward, terminated, truncated, info
 
@@ -350,13 +397,16 @@ class SimpleRewardWrapper(gym.Wrapper):
 # ============================================================
 
 def make_sim(env_name):
+    """Opens one simulator track."""
     return gym.make(env_name, conf=dict(base_conf))
 
+
 def make_env():
+    """Puts all the wrappers together. The random changes are skipped in test mode."""
     env = make_sim(args.env_name)
     if not args.test:
         env = TrackSwitchWrapper(env, env_list, make_sim)
-    env = SteeringSmoothingWrapper(env)       # also in test mode: the car does the same
+    env = SteeringSmoothingWrapper(env)       # Also in test mode: the car does the same
     env = SupersampleWrapper(env)
     if not args.test:
         env = PoseJitterWrapper(env, fov=base_conf["cam_config"]["fov"])
@@ -377,6 +427,8 @@ env = VecTransposeImage(env)
 # ============================================================
 
 class SACCheckpointCallback(BaseCallback):
+    """Saves the model, the replay buffer and an ONNX file every save_freq steps."""
+
     def __init__(self, save_freq, save_path, name_prefix="sac_donkey", verbose=1):
         super().__init__(verbose)
         self.save_freq = save_freq
@@ -384,6 +436,7 @@ class SACCheckpointCallback(BaseCallback):
         self.name_prefix = name_prefix
 
     def _on_step(self):
+        """Saves a checkpoint when it is time."""
         if self.num_timesteps % self.save_freq == 0:
 
             model_path = (
@@ -394,12 +447,16 @@ class SACCheckpointCallback(BaseCallback):
             buffer_path = model_path + "_buffer.pkl"
 
             self.model.save(model_path)
-            # keep only the newest replay buffer (~640 MB each)
+
+            # Keep only the newest replay buffer (~640 MB each)
+
             for old in os.listdir(self.save_path):
                 if old.endswith("_buffer.pkl"):
                     os.remove(os.path.join(self.save_path, old))
             self.model.save_replay_buffer(buffer_path)
+
             # ONNX for the real car, in the background: models/onnx_models/sac/<run>_<steps>.onnx
+
             subprocess.Popen(["python", "export_onnx.py", "--algo", "sac", "--model", model_path + ".zip",
                               "--output", f"{args.output}_{self.num_timesteps}"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -420,14 +477,17 @@ class SACCheckpointCallback(BaseCallback):
 # ============================================================
 
 class CodeLogCallback(BaseCallback):
-    """Writes this script to TensorBoard (TEXT tab) at the start of the run."""
+    """Saves this script in TensorBoard, so we know which settings each run used."""
+
     def _on_training_start(self) -> None:
+        """Write the script to the TEXT tab."""
         with open(os.path.abspath(__file__)) as f:
             text = "\n".join("    " + line for line in f.read().splitlines())   # 4 spaces = code block
         self.logger.record("code/train_sac.py", text, exclude=("stdout", "log", "json", "csv"))
         self.logger.dump(self.num_timesteps)
 
     def _on_step(self) -> bool:
+        """Nothing to do during training."""
         return True
 
 # ============================================================
@@ -522,16 +582,21 @@ checkpoint_callback = SACCheckpointCallback(
     name_prefix="sac_donkey"
     )
 
+
 class SpeedLoggingCallback(BaseCallback):
+    """Logs the average speed of each episode to TensorBoard."""
+
     def __init__(self, verbose=0):
         super().__init__(verbose)
         self.episode_speeds = None
 
     def _on_training_start(self) -> None:
+        """Make an empty speed list for each environment."""
         n_envs = self.training_env.num_envs
         self.episode_speeds = [[] for _ in range(n_envs)]
 
     def _on_step(self) -> bool:
+        """Collect the speed and log the average when the episode ends."""
         infos = self.locals["infos"]
         dones = self.locals["dones"]
 
@@ -545,12 +610,14 @@ class SpeedLoggingCallback(BaseCallback):
                 self.episode_speeds[i] = []
 
         return True
-    
+
+
 speed_callback = SpeedLoggingCallback()
 callbacks = [checkpoint_callback, speed_callback]
 callbacks.append(CodeLogCallback())
 
-# Debug image
+# Debugs image
+
 if debugimg:
     debug_callback = DebugImageCallback(save_freq=50, save_path="debug_images")
     callbacks.append(debug_callback)
