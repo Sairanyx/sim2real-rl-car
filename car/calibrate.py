@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
+
 """
-Scripts to drive a donkey 2 car
+Web page for calibrating the steering and throttle of the car.
 
 Usage:
-    manage.py (drive)
-    donkey calibrate --channel 0 --bus 7
-    donkey calibrate --channel 1 --bus 7
-
+    calibrate.py (drive)
 
 Options:
     -h --help          Show this screen.
+
+Terminal can be used instead and works well:
+    donkey calibrate --channel 0 --bus 7    # Steering
+    donkey calibrate --channel 1 --bus 7    # Throttle
 """
+
 import os
 import time
 
@@ -18,7 +21,9 @@ from docopt import docopt
 
 import donkeycar as dk
 
-#import parts
+
+# Import parts
+
 from donkeycar.parts.controller import LocalWebController, \
     JoystickController, WebFpv
 from donkeycar.parts.throttle_filter import ThrottleFilter
@@ -27,18 +32,12 @@ from donkeycar.utils import *
 
 from socket import gethostname
 
-def drive(cfg ):
-    '''
-    Construct a working robotic vehicle from many parts.
-    Each part runs as a job in the Vehicle loop, calling either
-    it's run or run_threaded method depending on the constructor flag `threaded`.
-    All parts are updated one after another at the framerate given in
-    cfg.DRIVE_LOOP_HZ assuming each part finishes processing in a timely manner.
-    Parts may have named outputs and inputs. The framework handles passing named outputs
-    to parts requesting the same named input.
-    '''
 
-    #Initialize car
+def drive(cfg):
+    """Starts the calibration web page and connects it to the steering and throttle."""
+
+    # Initializes car
+
     V = dk.vehicle.Vehicle()
 
     ctr = LocalWebController(port=cfg.WEB_CONTROL_PORT)
@@ -47,22 +46,24 @@ def drive(cfg ):
           outputs=['angle', 'throttle', 'user/mode', 'recording'],
           threaded=True)
 
-    #this throttle filter will allow one tap back for esc reverse
+    # This throttle filter will allow one tap back for esc reverse
+
     th_filter = ThrottleFilter()
     V.add(th_filter, inputs=['throttle'], outputs=['throttle'])
 
     drive_train = None
 
-    #Drive train setup
+    # Drive train setup
+
     if cfg.DONKEY_GYM or cfg.DRIVE_TRAIN_TYPE == "MOCK":
         pass
 
     elif cfg.DRIVE_TRAIN_TYPE == "PWM_STEERING_THROTTLE":
-        #
-        # drivetrain for RC car with servo and ESC.
-        # using a PwmPin for steering (servo)
+
+        # Drivetrain for RC car with servo and ESC.
+        # Using a PwmPin for steering (servo)
         # and as second PwmPin for throttle (ESC)
-        #
+
         from donkeycar.parts.actuator import PWMSteering, PWMThrottle, PulseController
         dt = cfg.PWM_STEERING_THROTTLE
         steering_controller = PulseController(
@@ -117,7 +118,10 @@ def drive(cfg ):
         drive_train = RoboHATDriver(cfg)
         V.add(drive_train, inputs=['angle', 'throttle'])
 
-    # TODO: monkeypatching is bad!!!
+    # Gives the web page access to the motors so it can calibrate them.
+    # Note from the Donkeycar developers: "TODO: monkeypatching is bad!!!"
+    # They mean it is messy to add these to the controller after it is created.
+
     ctr.drive_train = drive_train
     ctr.drive_train_type = cfg.DRIVE_TRAIN_TYPE
 
