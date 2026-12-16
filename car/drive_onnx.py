@@ -1,10 +1,13 @@
-"""Drive the real car with an exported ONNX model (car only).
-   python drive_onnx.py --steps 100 --save-every 20     # camera test, no model, never drives
-   python drive_onnx.py --model run1.onnx --dry-run     # model runs, car doesn't move
-   python drive_onnx.py --model run1.onnx --max-throttle 0.2
-
-   Throttle cap is used here in argument --max-throttle
 """
+Simple way to drive the car with an ONNX model, without the Donkeycar web page.
+
+    python drive_onnx.py --steps 100 --save-every 20      # Camera test, car does not move
+    python drive_onnx.py --model run1.onnx --dry-run      # Model runs, car does not move
+    python drive_onnx.py --model run1.onnx                # Drives
+
+--max-throttle scales the throttle down again (0.2 by default). Use 1.0 for the same speed as manage.py.
+"""
+
 import argparse, os, time
 import cv2, numpy as np, onnxruntime as ort
 from car_camera import open_camera, prepare_camera_frame
@@ -13,7 +16,7 @@ from preprocessing import preprocess_frame
 from policy_pilot import PolicyPilot
 
 I2C_BUS, PCA_ADDR = 7, 0x40
-STEER_LEFT, STEER_RIGHT = 465, 335               # from donkey calibrate; compare with myconfig.py
+STEER_LEFT, STEER_RIGHT = 465, 335               # From donkey calibrate, compare with myconfig.py
 THR_MAX, THR_ZERO, THR_MIN = 490, 370, 220
 
 p = argparse.ArgumentParser()
@@ -43,12 +46,15 @@ if not a.dry_run:
                            max_pulse=THR_MAX, zero_pulse=THR_ZERO, min_pulse=THR_MIN)
 
 cap = open_camera()
-for _ in range(60):                                   # let auto exposure settle
+for _ in range(60):                                    # Lets auto exposure settle
     cap.read()
 
+
 def observe():
+    """Reads one camera frame and prepare it for the model."""
     ok, bgr = cap.read()
     return prepare_camera_frame(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), a.center_x) if ok else None
+
 
 if observe() is None:
     raise SystemExit("no frame from the camera")
@@ -91,6 +97,6 @@ except KeyboardInterrupt:
     pass
 finally:
     if steering is not None:
-        steering.run(0); throttle.run(0)       # always end centered and stopped
+        steering.run(0); throttle.run(0)                # Always end centered and stopped
     cap.release()
     print(f"ran {n} steps at {n / max(time.time() - t0, 1e-6):.1f} Hz")

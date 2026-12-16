@@ -1,4 +1,5 @@
-"""Policy pilot for the real car. Used by BOTH manage.py and drive_onnx.py."""
+"""Runs the trained model on the car. Used by both manage.py and drive_onnx.py."""
+
 import os, time
 import cv2
 import numpy as np
@@ -6,6 +7,8 @@ from preprocessing import preprocess_frame
 
 
 class PolicyPilot:
+    """Takes a camera frame and returns steering and throttle."""
+
     def __init__(self, model_path, crop_top, smoothing=1.0, deadzone=0.0,
                  steer_limits=(-1.0, 1.0), 
                  throttle_max=0.26, thr_min=0.16, thr_dead=0.0,
@@ -29,6 +32,7 @@ class PolicyPilot:
                   "set input_scale to 1/255 in car_config.POLICY if the export expects 0..1")
 
         # Debug images: POLICY_DEBUG=N in the environment saves every N-th step, no editing needed
+
         env = os.environ.get("POLICY_DEBUG")
         if env:
             debug_every = int(env) if env.isdigit() and int(env) > 0 else 5
@@ -43,21 +47,24 @@ class PolicyPilot:
             print("saving debug images to", self.debug_dir)
 
     def shape_throttle(self, t):
+        """Map the model throttle to the range our car can use (thr_min to throttle_max)."""
         t = float(np.clip(t, 0.0, 1.0))
-        t = min(t / 0.4, 1.0)   # treat raw 0.4 as "full throttle"
+        t = min(t / 0.4, 1.0)   # Treat raw 0.4 as "full throttle"
         if t < self.thr_dead:
             return 0.0
         span = max(1.0 - self.thr_dead, 1e-6)
         return self.thr_min + (self.throttle_max - self.thr_min) * (t - self.thr_dead) / span
 
     def reset_state(self):
+        """Forget the previous steering value."""
         self.prev_steer = 0.0
 
     def run(self, img_arr):
+        """Run the model on one frame, smooth the steering and return (steering, throttle)."""
         if img_arr is None:
             return 0.0, 0.0
-        img = preprocess_frame(img_arr, self.crop_top)                  # (50,160,1) uint8: exactly what the model gets
-        obs = np.transpose(img, (2, 0, 1))[None]                        # (1,1,50,160)
+        img = preprocess_frame(img_arr, self.crop_top)                  # (40,160,1) uint8: exactly what the model gets
+        obs = np.transpose(img, (2, 0, 1))[None]                        # (1,1,40,160)
         if self.inp.type == "tensor(float)":
             obs = obs.astype(np.float32) * self.input_scale
         if not self.checked:
@@ -74,7 +81,7 @@ class PolicyPilot:
         self.prev_steer = steer
         steer = float(np.clip(steer, *self.steer_limits))
         thr = self.shape_throttle(raw_t)
-        if os.environ.get("THR_TEST"):          # temporary, for finding thr_min
+        if os.environ.get("THR_TEST"):          # Temporary, for finding thr_min
             thr = float(os.environ["THR_TEST"])
         if self.invert_throttle:
             thr = -thr
@@ -94,5 +101,6 @@ class PolicyPilot:
         return steer, thr
 
     def shutdown(self):
+        """Close the debug log."""
         if self.log:
             self.log.close()
