@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Scripts to drive a donkey 2 car
+Main script for driving the car, by hand or with a trained model.
 
 Usage:
     manage.py (drive) [--model=<model>] [--js] [--type=(linear|categorical)] [--camera=(single|stereo)] [--meta=<key:value> ...] [--myconfig=<filename>]
@@ -10,22 +10,22 @@ Options:
     -h --help               Show this screen.
     --js                    Use physical joystick.
     -f --file=<file>        A text file containing paths to tub files, one per line. Option may be used more than once.
-    --meta=<key:value>      Key/Value strings describing describing a piece of meta data about this drive. Option may be used more than once.
-    --myconfig=filename     Specify myconfig file to use. 
+    --meta=<key:value>      Key/Value strings describing a piece of meta data about this drive. Option may be used more than once.
+    --myconfig=filename     Specify myconfig file to use.
                             [default: myconfig.py]
 
-Throttle cap is used from the myconfig.py AI_THROTTLE_MULT PARAMETER.
-Usage for course:
-    POLICY_DEBUG=5 python manage.py drive --model path/to/run1.onnx     # saves in every mode, manual driving included
-    python manage.py drive --model path/to/run1.onnx                    # normal: no files, pilot only in auto modes
+What we run on the car:
+    python manage.py drive --model models/run2b_180000_sym.onnx
+    POLICY_DEBUG=5 python manage.py drive --model models/run2b_180000_sym.onnx    # Also saves every 5th image
 
+AI_THROTTLE_MULT in myconfig.py scales the throttle of the model.
 """
+
 from docopt import docopt
 
-#
-# import cv2 early to avoid issue with importing after tensorflow
-# see https://github.com/opencv/opencv/issues/14884#issuecomment-599852128
-#
+# Import cv2 early to avoid issue with importing after tensorflow
+# See https://github.com/opencv/opencv/issues/14884#issuecomment-599852128
+
 try:
     import cv2
 except:
@@ -55,19 +55,12 @@ logging.basicConfig(level=logging.INFO)
 
 def drive(cfg, model_path=None, use_joystick=False, model_type=None,
           camera_type='single', meta=[]):
-    """
-    Construct a working robotic vehicle from many parts. Each part runs as a
-    job in the Vehicle loop, calling either it's run or run_threaded method
-    depending on the constructor flag `threaded`. All parts are updated one
-    after another at the framerate given in cfg.DRIVE_LOOP_HZ assuming each
-    part finishes processing in a timely manner. Parts may have named outputs
-    and inputs. The framework handles passing named outputs to parts
-    requesting the same named input.
-    """
+    """Put all the car parts together (camera, controller, model, motors) and start driving."""
     logger.info(f'PID: {os.getpid()}')
     if cfg.DONKEY_GYM:
-        # the simulator will use cuda and then we usually run out of resources
-        # if we also try to use cuda. so disable for donkey_gym.
+        # The simulator will use cuda and then we usually run out of resources
+        # if we also try to use cuda. So disable for donkey_gym.
+
         os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
 
     if model_type is None:
@@ -78,10 +71,12 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         else:
             model_type = cfg.DEFAULT_MODEL_TYPE
 
-    # Initialize car
+    # Initializes car
+
     V = dk.vehicle.Vehicle()
 
-    # Initialize logging before anything else to allow console logging
+    # Initializes logging before anything else to allow console logging
+
     if cfg.HAVE_CONSOLE_LOGGING:
         logger.setLevel(logging.getLevelName(cfg.LOGGING_LEVEL))
         ch = logging.StreamHandler()
@@ -92,22 +87,20 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         from donkeycar.parts.telemetry import MqttTelemetry
         tel = MqttTelemetry(cfg)
 
-    #
-    # if we are using the simulator, set it up
-    #
+    # If you are using the simulator, set it up
+
     add_simulator(V, cfg)
 
-    #
-    # setup encoders, odometry and pose estimation
-    #
+    # Setup encoders, odometry and pose estimation
+
     add_odometry(V, cfg)
 
-    #
-    # setup primary camera
-    #
+    # Setup primary camera
+
     add_camera(V, cfg, camera_type)
 
-    # add lidar
+    # Add lidar if you have
+
     if cfg.USE_LIDAR:
         from donkeycar.parts.lidar import RPLidar
         if cfg.LIDAR_TYPE == 'RP':
@@ -127,51 +120,51 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         V.add(FrequencyLogger(cfg.FPS_DEBUG_INTERVAL),
               outputs=["fps/current", "fps/fps_list"])
 
-    #
-    # add the user input controller(s)
+    # Add the user input controller(s)
     # - this will add the web controller
     # - it will optionally add any configured 'joystick' controller
-    #
+
     has_input_controller = hasattr(cfg, "CONTROLLER_TYPE") and cfg.CONTROLLER_TYPE != "mock"
     ctr = add_user_controller(V, cfg, use_joystick)
 
-    #
-    # convert 'user/steering' to 'user/angle' to be backward compatible with deep learning data
-    #
+    # Convert 'user/steering' to 'user/angle' to be backward compatible with deep learning data
+
     V.add(Pipe(), inputs=['user/steering'], outputs=['user/angle'])
 
-    #
-    # explode the buttons input map into individual output key/values in memory
-    #
+    # Explode the buttons input map into individual output key/values in memory
+
     V.add(ExplodeDict(V.mem, "web/"), inputs=['web/buttons'])
 
-    #
     # For example: adding a button handler is just adding a part with a run_condition
     # set to the button's name, so it runs when button is pressed.
-    #
+
     V.add(Lambda(lambda v: print(f"web/w1 clicked")), inputs=["web/w1"], run_condition="web/w1")
     V.add(Lambda(lambda v: print(f"web/w2 clicked")), inputs=["web/w2"], run_condition="web/w2")
     V.add(Lambda(lambda v: print(f"web/w3 clicked")), inputs=["web/w3"], run_condition="web/w3")
     V.add(Lambda(lambda v: print(f"web/w4 clicked")), inputs=["web/w4"], run_condition="web/w4")
     V.add(Lambda(lambda v: print(f"web/w5 clicked")), inputs=["web/w5"], run_condition="web/w5")
 
-    # this throttle filter will allow one tap back for esc reverse
+    # This throttle filter will allow one tap back for esc reverse
+
     th_filter = ThrottleFilter()
     V.add(th_filter, inputs=['user/throttle'], outputs=['user/throttle'])
 
-    #
-    # maintain run conditions for user mode and autopilot mode parts.
-    #
+    # Maintain run conditions for user mode and autopilot mode parts.
+
     V.add(UserPilotCondition(show_pilot_image=getattr(cfg, 'SHOW_PILOT_IMAGE', False)),
           inputs=['user/mode', "cam/image_array", "cam/image_array_trans"],
           outputs=['run_user', "run_pilot", "ui/image_array"])
 
     class LedConditionLogic:
+        """Chooses the colour and blink rate of the status LED."""
+
         def __init__(self, cfg):
             self.cfg = cfg
 
         def run(self, mode, recording, recording_alert, behavior_state, model_file_changed, track_loc):
-            # returns a blink rate. 0 for off. -1 for on. positive for rate.
+            """Return the blink rate: 0 is off, -1 is always on."""
+
+            # Returns a blink rate. 0 for off. -1 for on. Positive for rate.
 
             if track_loc is not None:
                 led.set_rgb(*self.cfg.LOC_COLORS[track_loc])
@@ -192,10 +185,10 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
             if behavior_state is not None and model_type == 'behavior':
                 r, g, b = self.cfg.BEHAVIOR_LED_COLORS[behavior_state]
                 led.set_rgb(r, g, b)
-                return -1  # solid on
+                return -1  # Solid on
 
             if recording:
-                return -1  # solid on
+                return -1  # Solid on
             elif mode == 'user':
                 return 1
             elif mode == 'local_angle':
@@ -216,6 +209,7 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         V.add(led, inputs=['led/blink_rate'])
 
     def get_record_alert_color(num_records):
+        """Pick the LED colour for the number of saved records."""
         col = (0, 0, 0)
         for count, color in cfg.RECORD_ALERT_COLOR_ARR:
             if num_records >= count:
@@ -223,12 +217,15 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         return col
 
     class RecordTracker:
+        """Prints how many records are saved and flashes the LED."""
+
         def __init__(self):
             self.last_num_rec_print = 0
             self.dur_alert = 0
             self.force_alert = 0
 
         def run(self, num_records):
+            """Return the LED alert colour, or 0 for no alert."""
             if num_records is None:
                 return 0
 
@@ -255,37 +252,43 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
 
     if cfg.AUTO_RECORD_ON_THROTTLE:
         def show_record_count_status():
+            """Show the record count alert now."""
             rec_tracker_part.last_num_rec_print = 0
             rec_tracker_part.force_alert = 1
 
         if (cfg.CONTROLLER_TYPE != "pigpio_rc") and (
-                cfg.CONTROLLER_TYPE != "MM1"):  # these controllers don't use the joystick class
+                cfg.CONTROLLER_TYPE != "MM1"):  # These controllers don't use the joystick class
             if isinstance(ctr, JoystickController):
                 ctr.set_button_down_trigger('circle',
-                                            show_record_count_status)  # then we are not using the circle button. hijack that to force a record count indication
+                                            show_record_count_status)  # Then we are not using the circle button. Hijack that to force a record count indication
         else:
 
             show_record_count_status()
 
     # Sombrero
+
     if cfg.HAVE_SOMBRERO:
         from donkeycar.parts.sombrero import Sombrero
         s = Sombrero()
 
     # IMU
+
     add_imu(V, cfg)
 
     # Use the FPV preview, which will show the cropped image output, or the full frame.
+
     if cfg.USE_FPV:
         V.add(WebFpv(), inputs=['cam/image_array'], threaded=True)
 
     def load_model(kl, model_path):
+        """Load a full model file."""
         start = time.time()
         print('loading model', model_path)
         kl.load(model_path)
         print('finished loading in %s sec.' % (str(time.time() - start)))
 
     def load_weights(kl, weights_path):
+        """Load only the model weights."""
         start = time.time()
         try:
             print('loading model weights', weights_path)
@@ -296,6 +299,7 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
             print('ERR>> problems loading weights', weights_path)
 
     def load_model_json(kl, json_fnm):
+        """Load the model structure from a json file."""
         start = time.time()
         print('loading model json', json_fnm)
         from tensorflow.python import keras
@@ -308,43 +312,47 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
             print(e)
             print("ERR>> problems loading model json", json_fnm)
 
-    #
-    # load and configure model for inference
-    #
+    # Load and configure model for inference
+
     if model_path:
         # If we have a model, create an appropriate Keras part
+
         if model_path.endswith('.onnx'):
             from car_config import CAM_CROP_TOP, POLICY
             kl = PolicyPilot(model_path, CAM_CROP_TOP, **POLICY)
         else:
             kl = dk.utils.get_model_by_type(model_type, cfg)
 
-        #
-        # get callback function to reload the model
+        # Get callback function to reload the model
         # for the configured model format
-        #
+
         if model_path.endswith('.onnx'):
             def model_reload_cb(filename):
-                pass                      # live reload not supported for ONNX
+                """Do nothing, ONNX models are not reloaded while driving."""
+                pass                      # Live reload not supported for ONNX
         elif '.h5' in model_path or '.trt' in model_path or '.tflite' in \
                 model_path or '.pth' in model_path or '.keras' in model_path:
-            # load the whole model with weigths, etc
+            # Load the whole model with weights, etc
+
             load_model(kl, model_path)
 
             def reload_model(filename):
+                """Load the model again when the file changes."""
                 load_model(kl, filename)
 
             model_reload_cb = reload_model
 
         elif '.json' in model_path:
-            # when we have a .json extension
+            # When we have a .json extension
             # load the model from there and look for a matching
             # .wts file with just weights
+
             load_model_json(kl, model_path)
             weights_path = model_path.replace('.json', '.weights')
             load_weights(kl, weights_path)
 
             def reload_weights(filename):
+                """Load the weights again when the file changes."""
                 weights_path = filename.replace('.json', '.weights')
                 load_weights(kl, weights_path)
 
@@ -354,12 +362,14 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
             print("ERR>> Unknown extension type on model file!!")
             return
 
-        # this part will signal visual LED, if connected
+        # This part will signal visual LED, if connected
+
         V.add(FileWatcher(model_path, verbose=True),
               outputs=['modelfile/modified'])
 
-        # these parts will reload the model file, but only when ai is running
+        # These parts will reload the model file, but only when ai is running
         # so we don't interrupt user driving
+
         V.add(FileWatcher(model_path), outputs=['modelfile/dirty'],
               run_condition="run_pilot")
         V.add(DelayedTrigger(100), inputs=['modelfile/dirty'],
@@ -367,9 +377,8 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         V.add(TriggeredCallback(model_path, model_reload_cb),
               inputs=["modelfile/reload"], run_condition="run_pilot")
 
-        #
-        # collect inputs to model for inference
-        #
+        # Collect inputs to model for inference
+
         if cfg.TRAIN_BEHAVIORS:
             bh = BehaviorPart(cfg.BEHAVIOR_LIST)
             V.add(bh, outputs=['behavior/state', 'behavior/label', "behavior/one_hot_state_array"])
@@ -390,11 +399,16 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
             assert cfg.HAVE_IMU, 'Missing imu parameter in config'
 
             class Vectorizer:
+                """Joins the IMU values into one list."""
                 def run(self, accel, gyro):
-                    # accel is (ax, ay, az) and gyro is (gx, gy, gz)
+                    """Return acceleration and gyro values as one list."""
+
+                    # Accel is (ax, ay, az) and gyro is (gx, gy, gz)
+
                     return list(accel) + list(gyro)
 
             # Add it to the vehicle loop
+
             V.add(Vectorizer(),
                   inputs=['imu/accel', 'imu/gyro'],
                   outputs=['imu_array'])
@@ -402,23 +416,21 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         else:
             inputs = ['cam/image_array']
 
-        #
-        # collect model inference outputs
-        #
+        # Collect model inference outputs
+
         outputs = ['pilot/angle', 'pilot/throttle']
 
         if cfg.TRAIN_LOCALIZER:
             outputs.append("pilot/loc")
 
-        #
         # Add image transformations like crop or trapezoidal mask
         # so they get applied at inference time in autopilot mode.
-        #
+
         if hasattr(cfg, 'TRANSFORMATIONS') or hasattr(cfg, 'POST_TRANSFORMATIONS'):
             from donkeycar.parts.image_transformations import ImageTransformations
-            #
-            # add the complete set of pre and post augmentation transformations
-            #
+
+            # Add the complete set of pre and post augmentation transformations
+
             logger.info(f"Adding inference transformations")
             V.add(ImageTransformations(cfg, 'TRANSFORMATIONS',
                                        'POST_TRANSFORMATIONS'),
@@ -427,9 +439,8 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
 
         V.add(kl, inputs=inputs, outputs=outputs, run_condition=None if os.environ.get("POLICY_DEBUG") else 'run_pilot')
 
-    #
-    # stop at a stop sign
-    #
+    # Stop at a stop sign
+
     if cfg.STOP_SIGN_DETECTOR:
         from donkeycar.parts.object_detector.stop_sign_detector \
             import StopSignDetector
@@ -443,23 +454,21 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
               inputs=['pilot/throttle'],
               outputs=['pilot/throttle'])
 
-    #
-    # to give the car a boost when starting ai mode in a race.
+    # To give the car a boost when starting ai mode in a race.
     # This will also override the stop sign detector so that
     # you can start at a stop sign using launch mode, but
     # will stop when it comes to the stop sign the next time.
     #
     # NOTE: when launch throttle is in effect, pilot speed is set to None
-    #
+
     aiLauncher = AiLaunch(cfg.AI_LAUNCH_DURATION, cfg.AI_LAUNCH_THROTTLE, cfg.AI_LAUNCH_KEEP_ENABLED)
     V.add(aiLauncher,
           inputs=['user/mode', 'pilot/throttle'],
           outputs=['pilot/throttle'])
 
-    #
     # Decide what inputs should change the car's steering and throttle
     # based on the choice of user or autopilot drive mode
-    #
+
     V.add(DriveMode(cfg.AI_THROTTLE_MULT),
           inputs=['user/mode', 'user/angle', 'user/throttle',
                   'pilot/angle', 'pilot/throttle'],
@@ -470,26 +479,24 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
             ctr.set_button_down_trigger(cfg.AI_LAUNCH_ENABLE_BUTTON, aiLauncher.enable_ai_launch)
 
     # Ai Recording
+
     recording_control = ToggleRecording(cfg.AUTO_RECORD_ON_THROTTLE, cfg.RECORD_DURING_AI)
     V.add(recording_control, inputs=['user/mode', "recording"], outputs=["recording"])
 
-    #
     # Setup drivetrain
-    #
+
     add_drivetrain(V, cfg)
 
-    #
     # OLED display setup
-    #
+
     if cfg.USE_SSD1306_128_32:
         from donkeycar.parts.oled import OLEDPart
         auto_record_on_throttle = cfg.USE_JOYSTICK_AS_DEFAULT and cfg.AUTO_RECORD_ON_THROTTLE
         oled_part = OLEDPart(cfg.SSD1306_128_32_I2C_ROTATION, cfg.SSD1306_RESOLUTION, auto_record_on_throttle)
         V.add(oled_part, inputs=['recording', 'tub/num_records', 'user/mode'], outputs=[], threaded=True)
 
-    #
-    # add tub to save data
-    #
+    # Add tub to save data
+
     if cfg.USE_LIDAR:
         inputs = ['cam/image_array', 'lidar/dist_array', 'user/angle', 'user/throttle', 'user/mode']
         types = ['image_array', 'nparray', 'float', 'float', 'str']
@@ -517,7 +524,8 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         inputs += ['imu/accel', 'imu/gyro']
         types += ['vector', 'vector']
 
-    # rbx
+    # Rbx
+
     if cfg.DONKEY_GYM:
         if cfg.SIM_RECORD_LOCATION:
             inputs += ['pos/pos_x', 'pos/pos_y', 'pos/pos_z', 'pos/speed', 'pos/cte']
@@ -544,16 +552,16 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
         types += ['float', 'float', 'float']
         V.add(mon, inputs=[], outputs=perfmon_outputs, threaded=True)
 
-    #
     # Create data storage part
-    #
+
     tub_path = TubHandler(path=cfg.DATA_PATH).create_tub_path() if \
         cfg.AUTO_CREATE_NEW_TUB else cfg.DATA_PATH
     meta += getattr(cfg, 'METADATA', [])
     tub_writer = TubWriter(tub_path, inputs=inputs, types=types, metadata=meta)
     V.add(tub_writer, inputs=inputs, outputs=["tub/num_records"], run_condition='recording')
 
-    # Telemetry (we add the same metrics added to the TubHandler
+    # Telemetry (we add the same metrics added to the TubHandler)
+
     if cfg.HAVE_MQTT_TELEMETRY:
         from donkeycar.parts.telemetry import MqttTelemetry
         tel = MqttTelemetry(cfg)
@@ -577,15 +585,15 @@ def drive(cfg, model_path=None, use_joystick=False, model_type=None,
             ctr.set_tub(tub_writer.tub)
             ctr.print_controls()
 
-    # run the vehicle
+    # Run the vehicle
+
     V.start(rate_hz=cfg.DRIVE_LOOP_HZ, max_loop_count=cfg.MAX_LOOPS)
 
 
 class ToggleRecording:
+    """Turns data recording on and off."""
+
     def __init__(self, auto_record_on_throttle, record_in_autopilot):
-        """
-        Donkeycar Part that manages the recording state.
-        """
         self.auto_record_on_throttle = auto_record_on_throttle
         self.record_in_autopilot = record_in_autopilot
         self.recording_latch: bool = None
@@ -593,25 +601,15 @@ class ToggleRecording:
         self.last_recording = None
 
     def set_recording(self, recording: bool):
-        """
-        Set latched recording value to be applied on next call to run()
-        :param recording: True to record, False to not record
-        """
+        """Set recording on or off for the next loop."""
         self.recording_latch = recording
 
     def toggle_recording(self):
-        """
-        Force toggle of recording state on next call to run()
-        """
+        """Switch recording on the next loop."""
         self.toggle_latch = True
 
     def run(self, mode: str, recording: bool):
-        """
-        Set recording based on user/autopilot mode
-        :param mode: 'user'|'local_angle'|'local_pilot'
-        :param recording: current recording flag
-        :return: updated recording flag
-        """
+        """Return whether to record, based on the drive mode and the buttons."""
         recording_in = recording
         if recording_in != self.last_recording:
             logging.info(f"Recording Change = {recording_in}")
@@ -641,24 +639,18 @@ class ToggleRecording:
 
 
 class DriveMode:
+    """Chooses who controls the car: the user, the model, or both."""
+
     def __init__(self, ai_throttle_mult=1.0):
-        """
-        :param ai_throttle_mult: scale throttle in autopilot mode
-        """
         self.ai_throttle_mult = ai_throttle_mult
 
     def run(self, mode,
             user_steering, user_throttle,
             pilot_steering, pilot_throttle):
         """
-        Main final steering and throttle values based on user mode
-        :param mode: 'user'|'local_angle'|'local_pilot'
-        :param user_steering: steering value in user (manual) mode
-        :param user_throttle: throttle value in user (manual) mode
-        :param pilot_steering: steering value in autopilot mode
-        :param pilot_throttle: throttle value in autopilot mode
-        :return: tuple of (steering, throttle) where throttle is
-                 scaled by ai_throttle_mult in autopilot mode
+        Return the final (steering, throttle).
+
+        user: the user does both. local_angle: the model steers. Otherwise the model does both.
         """
         if mode == 'user':
             return user_steering, user_throttle
@@ -669,21 +661,13 @@ class DriveMode:
 
 
 class UserPilotCondition:
+    """Tells the other parts if the user or the model is driving."""
+
     def __init__(self, show_pilot_image: bool = False) -> None:
-        """
-        :param show_pilot_image:bool True to show pilot image in pilot mode
-                                     False to show user image in pilot mode
-        """
         self.show_pilot_image = show_pilot_image
 
     def run(self, mode, user_image, pilot_image):
-        """
-        Maintain run condition and which image to show in web ui
-        :param mode: 'user'|'local_angle'|'local_pilot'
-        :param user_image: image to show in manual (user) pilot
-        :param pilot_image: image to show in auto pilot
-        :return: tuple of (user-condition, autopilot-condition, web image)
-        """
+        """Return (user drives, model drives, image for the web page)."""
         if mode == 'user':
             return True, False, user_image
         else:
@@ -691,33 +675,23 @@ class UserPilotCondition:
 
 
 def add_user_controller(V, cfg, use_joystick, input_image='ui/image_array'):
-    """
-    Add the web controller and any other
-    configured user input controller.
-    :param V: the vehicle pipeline.
-              On output this will be modified.
-    :param cfg: the configuration (from myconfig.py)
-    :return: the controller
-    """
+    """Add the web page controller, and a joystick if one is set up."""
 
-    #
     # This web controller will create a web server that is capable
     # of managing steering, throttle, and modes, and more.
-    #
+
     ctr = LocalWebController(port=cfg.WEB_CONTROL_PORT, mode=cfg.WEB_INIT_MODE)
     V.add(ctr,
           inputs=[input_image, 'tub/num_records', 'user/mode', 'recording'],
           outputs=['user/steering', 'user/throttle', 'user/mode', 'recording', 'web/buttons'],
           threaded=True)
 
-    #
-    # also add a physical controller if one is configured
-    #
+    # Also add a physical controller if one is configured
+
     if use_joystick or cfg.USE_JOYSTICK_AS_DEFAULT:
-        #
         # RC controller
-        #
-        if cfg.CONTROLLER_TYPE == "pigpio_rc":  # an RC controllers read by GPIO pins. They typically don't have buttons
+
+        if cfg.CONTROLLER_TYPE == "pigpio_rc":  # An RC controller read by GPIO pins. They typically don't have buttons
             from donkeycar.parts.controller import RCReceiver
             ctr = RCReceiver(cfg)
             V.add(
@@ -727,11 +701,10 @@ def add_user_controller(V, cfg, use_joystick, input_image='ui/image_array'):
                          'user/mode', 'recording'],
                 threaded=False)
         else:
-            #
-            # custom game controller mapping created with
+            # Custom game controller mapping created with
             # `donkey createjs` command
-            #
-            if cfg.CONTROLLER_TYPE == "custom":  # custom controller created with `donkey createjs` command
+
+            if cfg.CONTROLLER_TYPE == "custom":  # Custom controller created with `donkey createjs` command
                 from my_joystick import MyJoystickController
                 ctr = MyJoystickController(
                     throttle_dir=cfg.JOYSTICK_THROTTLE_DIR,
@@ -747,9 +720,8 @@ def add_user_controller(V, cfg, use_joystick, input_image='ui/image_array'):
                 ctr = MockController(steering=cfg.MOCK_JOYSTICK_STEERING,
                                      throttle=cfg.MOCK_JOYSTICK_THROTTLE)
             else:
-                #
-                # game controller
-                #
+                # Game controller
+
                 from donkeycar.parts.controller import get_js_controller
                 ctr = get_js_controller(cfg)
                 if cfg.USE_NETWORKED_JS:
@@ -767,11 +739,16 @@ def add_user_controller(V, cfg, use_joystick, input_image='ui/image_array'):
 
 
 def add_simulator(V, cfg):
+    """Add the simulator if it is turned on in the config."""
+
     # Donkey gym part will output position information if it is configured
     # TODO: the simulation outputs conflict with imu, odometry, kinematics pose estimation and T265 outputs; make them work together.
+
     if cfg.DONKEY_GYM:
         from donkeycar.parts.dgym import DonkeyGymEnv
-        # rbx
+
+        # Rbx
+
         gym = DonkeyGymEnv(cfg.DONKEY_SIM_PATH, host=cfg.SIM_HOST, env_name=cfg.DONKEY_GYM_ENV_NAME, conf=cfg.GYM_CONF,
                            record_location=cfg.SIM_RECORD_LOCATION, record_gyroaccel=cfg.SIM_RECORD_GYROACCEL,
                            record_velocity=cfg.SIM_RECORD_VELOCITY, record_lidar=cfg.SIM_RECORD_LIDAR,
@@ -798,9 +775,7 @@ def add_simulator(V, cfg):
 
 
 def get_camera(cfg):
-    """
-    Get the configured camera part
-    """
+    """Return the camera chosen in the config. Ours is CSIC_SHIFT."""
     cam = None
     if not cfg.DONKEY_GYM:
         if cfg.CAMERA_TYPE == "PICAM":
@@ -841,13 +816,7 @@ def get_camera(cfg):
 
 
 def add_camera(V, cfg, camera_type):
-    """
-    Add the configured camera to the vehicle pipeline.
-
-    :param V: the vehicle pipeline.
-              On output this will be modified.
-    :param cfg: the configuration (from myconfig.py)
-    """
+    """Add the camera to the car."""
     logger.info("cfg.CAMERA_TYPE %s" % cfg.CAMERA_TYPE)
     if camera_type == "stereo":
         if cfg.CAMERA_TYPE == "WEBCAM":
@@ -916,17 +885,11 @@ def add_camera(V, cfg, camera_type):
 
 
 def add_odometry(V, cfg, threaded=True):
-    """
-    If the configuration support odometry, then
-    add encoders, odometry and kinematics to the vehicle pipeline
-    :param V: the vehicle pipeline.
-              On output this may be modified.
-    :param cfg: the configuration (from myconfig.py)
-    """
+    """Add speed and position tracking if the car has the sensors."""
     from donkeycar.parts.pose import BicyclePose, UnicyclePose
 
     if cfg.HAVE_ODOM:
-        poll_delay_secs = 0.01  # pose estimation runs at 100hz
+        poll_delay_secs = 0.01  # Pose estimation runs at 100hz
         kinematics = UnicyclePose(cfg, poll_delay_secs) if cfg.HAVE_ODOM_2 else BicyclePose(cfg, poll_delay_secs)
         V.add(kinematics,
               inputs=["throttle", "steering", None],
@@ -936,10 +899,10 @@ def add_odometry(V, cfg, threaded=True):
               threaded=threaded)
 
 
-#
 # IMU setup
-#
+
 def add_imu(V, cfg):
+    """Add the IMU sensor if the car has one."""
     imu = None
     if cfg.HAVE_IMU:
         if cfg.IMU_SENSOR.lower() == "bno08x":
@@ -956,18 +919,17 @@ def add_imu(V, cfg):
     return imu
 
 
-#
 # Drive train setup
-#
+
 def add_drivetrain(V, cfg):
+    """Add the steering and throttle motors. Ours is PWM_STEERING_THROTTLE."""
     if (not cfg.DONKEY_GYM) and cfg.DRIVE_TRAIN_TYPE != "MOCK":
         from donkeycar.parts import actuator, pins
         from donkeycar.parts.actuator import TwoWheelSteeringThrottle
 
-        #
         # To make differential drive steer,
         # divide throttle between motors based on the steering value
-        #
+
         is_differential_drive = cfg.DRIVE_TRAIN_TYPE.startswith("DC_TWO_WHEEL")
         if is_differential_drive:
             V.add(TwoWheelSteeringThrottle(),
@@ -975,11 +937,10 @@ def add_drivetrain(V, cfg):
                   outputs=['left/throttle', 'right/throttle'])
 
         if cfg.DRIVE_TRAIN_TYPE == "PWM_STEERING_THROTTLE":
-            #
-            # drivetrain for RC car with servo and ESC.
-            # using a PwmPin for steering (servo)
+            # Drivetrain for RC car with servo and ESC.
+            # Using a PwmPin for steering (servo)
             # and as second PwmPin for throttle (ESC)
-            #
+
             from donkeycar.parts.actuator import PWMSteering, PWMThrottle, PulseController
 
             dt = cfg.PWM_STEERING_THROTTLE
@@ -1003,10 +964,9 @@ def add_drivetrain(V, cfg):
             V.add(throttle, inputs=['throttle'], threaded=True)
 
         elif cfg.DRIVE_TRAIN_TYPE == "I2C_SERVO":
-            #
             # This driver is DEPRECATED in favor of 'DRIVE_TRAIN_TYPE == "PWM_STEERING_THROTTLE"'
             # This driver will be removed in a future release
-            #
+
             from donkeycar.parts.actuator import PCA9685, PWMSteering, PWMThrottle
 
             steering_controller = PCA9685(cfg.STEERING_CHANNEL, cfg.PCA9685_I2C_ADDR, busnum=cfg.PCA9685_I2C_BUSNUM)
@@ -1062,9 +1022,8 @@ def add_drivetrain(V, cfg):
             V.add(right_motor, inputs=['right/throttle'])
 
         elif cfg.DRIVE_TRAIN_TYPE == "SERVO_HBRIDGE_2PIN":
-            #
             # Servo for steering and HBridge motor driver in 2pin mode for motor
-            #
+
             from donkeycar.parts.actuator import PWMSteering, PWMThrottle, PulseController
 
             dt = cfg.SERVO_HBRIDGE_2PIN
@@ -1084,9 +1043,8 @@ def add_drivetrain(V, cfg):
             V.add(motor, inputs=["throttle"])
 
         elif cfg.DRIVE_TRAIN_TYPE == "SERVO_HBRIDGE_3PIN":
-            #
             # Servo for steering and HBridge motor driver in 3pin mode for motor
-            #
+
             from donkeycar.parts.actuator import PWMSteering, PWMThrottle, PulseController
 
             dt = cfg.SERVO_HBRIDGE_3PIN
@@ -1107,13 +1065,14 @@ def add_drivetrain(V, cfg):
             V.add(motor, inputs=["throttle"])
 
         elif cfg.DRIVE_TRAIN_TYPE == "SERVO_HBRIDGE_PWM":
-            #
             # This driver is DEPRECATED in favor of 'DRIVE_TRAIN_TYPE == "SERVO_HBRIDGE_2PIN"'
             # This driver will be removed in a future release
-            #
+
             from donkeycar.parts.actuator import ServoBlaster, PWMSteering
-            steering_controller = ServoBlaster(cfg.STEERING_CHANNEL)  # really pin
+            steering_controller = ServoBlaster(cfg.STEERING_CHANNEL)  # Really pin
+
             # PWM pulse values should be in the range of 100 to 200
+
             assert (cfg.STEERING_LEFT_PWM <= 200)
             assert (cfg.STEERING_RIGHT_PWM <= 200)
             steering = PWMSteering(controller=steering_controller,
@@ -1128,14 +1087,15 @@ def add_drivetrain(V, cfg):
 
         elif cfg.DRIVE_TRAIN_TYPE == "MM1":
             from donkeycar.parts.robohat import RoboHATDriver
+
             # Share serial port with controller to avoid opening the same port twice
+
             V.add(RoboHATDriver(cfg), inputs=['steering', 'throttle'])
 
         elif cfg.DRIVE_TRAIN_TYPE == "PIGPIO_PWM":
-            #
             # This driver is DEPRECATED in favor of 'DRIVE_TRAIN_TYPE == "PWM_STEERING_THROTTLE"'
             # This driver will be removed in a future release
-            #
+
             from donkeycar.parts.actuator import PWMSteering, PWMThrottle, PiGPIO_PWM
             steering_controller = PiGPIO_PWM(cfg.STEERING_PWM_PIN, freq=cfg.STEERING_PWM_FREQ,
                                              inverted=cfg.STEERING_PWM_INVERTED)

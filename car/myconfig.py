@@ -1,3 +1,9 @@
+"""
+Donkeycar settings for our car.
+
+Lines that start with # are the default values. The others are the ones changed for the car we used.
+"""
+
 # """ 
 # My CAR CONFIG 
 
@@ -33,7 +39,9 @@
 # # 'D435': Intel Realsense D435
 # # 'OAKD': Luxonis OAK-D
 # # 'MOCK': Simulation/Testing or when using GPS path following
+
 CAMERA_TYPE = "CSIC_SHIFT"
+
 # 
 # # The resolution of the input image. Higher resolution needs more processing power.
 # IMAGE_W = 160
@@ -85,7 +93,9 @@ CAMERA_TYPE = "CSIC_SHIFT"
 # PCA9685_I2C_ADDR = 0x40
 # 
 # # I2C bus number. None will auto-detect (usually 1 on Pi).
+
 PCA9685_I2C_BUSNUM = 7
+
 # 
 # # Enable the SSD1306 OLED display (small screen on the car).
 # USE_SSD1306_128_32 = False
@@ -102,7 +112,9 @@ PCA9685_I2C_BUSNUM = 7
 # # ------------------------------------------------------------------------------
 # 
 # # If True, the joystick is enabled by default without needing '--js' flag.
+
 USE_JOYSTICK_AS_DEFAULT = False
+
 # 
 # # The maximum throttle output (0.0 to 1.0) allowed by the joystick.
 # # Useful for limiting speed for beginners.
@@ -158,13 +170,16 @@ USE_JOYSTICK_AS_DEFAULT = False
 # # "DC_TWO_WHEEL": Differential drive (tank style), 2 Pin HBridge
 # # "DC_TWO_WHEEL_L298N": Differential drive (tank style), 3 Pin HBridge
 # # "VESC": VESC Motor Controller
+
 DRIVE_TRAIN_TYPE = "PWM_STEERING_THROTTLE"
+
 # 
 # # Configuration for PWM_STEERING_THROTTLE (Standard RC Car)
 # # Drive train for RC car with a steering servo and ESC.
 # # Uses a PwmPin for steering (servo) and a second PwmPin for throttle (ESC)
 # # Base PWM Frequence is presumed to be 60hz; use PWM_xxxx_SCALE to adjust pulse with for non-standard PWM frequencies
 # # Requires calibration using 'donkey calibrate'.
+
 PWM_STEERING_THROTTLE = {
  	"PWM_STEERING_PIN": "PCA9685.7:40.0",   # Pin for steering servo
  	"PWM_STEERING_SCALE": 1.0,              # PWM frequency compensation
@@ -178,6 +193,7 @@ PWM_STEERING_THROTTLE = {
  	"THROTTLE_STOPPED_PWM": 370,            # Calibrated value: Stopped
  	"THROTTLE_REVERSE_PWM": 220,            # Calibrated value: Max Reverse
 }
+
 # 
 # #
 # # SERVO_HBRIDGE_2PIN
@@ -709,7 +725,9 @@ PWM_STEERING_THROTTLE = {
 # SHOW_PILOT_IMAGE = False
 # 
 # # Scale all AI throttle output by this multiplier.
-AI_THROTTLE_MULT = 1.0     #####
+
+AI_THROTTLE_MULT = 1.0
+
 # 
 # # "Launch Control": Boost throttle for X seconds at start of autonomous mode.
 # AI_LAUNCH_DURATION = 0.0
@@ -763,7 +781,9 @@ AI_THROTTLE_MULT = 1.0     #####
 # RECORD_DURING_AI = False
 # 
 # # Create a new directory for every session (True) or append to existing (False).
+
 AUTO_CREATE_NEW_TUB = True
+
 # 
 # # Console logging settings.
 # HAVE_CONSOLE_LOGGING = True
