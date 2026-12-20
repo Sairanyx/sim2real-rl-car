@@ -1,5 +1,13 @@
 # Sim-to-real self-driving car with reinforcement learning
 
+![Python 3.12](https://img.shields.io/badge/python-3.12-1f4e99)
+![SAC with Stable-Baselines3](https://img.shields.io/badge/RL-SAC%20%7C%20Stable--Baselines3-1f4e99)
+![DonkeyCar simulator in Unity](https://img.shields.io/badge/simulator-DonkeyCar%20%7C%20Unity-1f4e99)
+![JetRacer with a Jetson Orin Nano](https://img.shields.io/badge/car-JetRacer%20%7C%20Jetson%20Orin%20Nano-1f4e99)
+![Course at Turku AMK](https://img.shields.io/badge/course-Turku%20AMK-b5271f)
+![Built at INSIGHT Lab, Turku](https://img.shields.io/badge/built%20at-INSIGHT%20Lab%2C%20Turku-b5271f)
+![1st place, RL Challenge 2026](https://img.shields.io/badge/RL%20Challenge%202026-1st%20place-b5271f)
+
 A small car that learned to drive in a simulator with reinforcement learning, then drove a real track.
 It won **1st place in the Autonomous Car RL Challenge 2026** at Turku University of Applied Sciences.
 
