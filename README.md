@@ -101,6 +101,8 @@ media/         videos, photos and plots
 
 **Car hardware:** built at the INSIGHT Lab, with work by an intern
 
+Thank you to the INSIGHT Lab for sharing the space, the computers and the cars with us.
+
 The Docker setup, the base training and export scripts and the car scripts were provided by the course. We changed the training script and car settings and added symmetric export and a script that tests the exported models in the simulator. We also calibrated the car.
 
 Built on [Donkeycar](https://github.com/autorope/donkeycar), [gym-donkeycar](https://github.com/tawnkramer/gym-donkeycar) and [Stable-Baselines3](https://github.com/DLR-RM/stable-baselines3).
