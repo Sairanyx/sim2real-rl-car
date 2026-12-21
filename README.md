@@ -110,3 +110,7 @@ Built on [Donkeycar](https://github.com/autorope/donkeycar), [gym-donkeycar](htt
 | | |
 |---|---|
 | ![Gold medal with the challenge name engraved](media/medal.jpg) | ![First place rosette and medal](media/rosette.jpg) |
+
+---
+
+Part of my portfolio. More projects and my studies: [journey-to-ai-robotics](https://github.com/Sairanyx/journey-to-ai-robotics)
